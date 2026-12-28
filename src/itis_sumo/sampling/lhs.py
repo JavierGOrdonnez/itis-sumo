@@ -212,6 +212,11 @@ def _lhsmu(n, k, corr=None, seed=None):
         if corr.shape[0] != n:
             raise ValueError("Correlation matrix dimensions must match number of variables")
 
+        # FIXME(MMVV-82): this branch does not deliver ``corr_matrix``. The samples
+        # are rows, so the factor must be applied as ``norm_u @ L.T``; ``norm_u @ L``
+        # gives covariance L.T @ L, not L @ L.T (target 0.8 -> about 0.62 observed),
+        # and the result is not stratified, i.e. not a Latin hypercube. No caller in
+        # src/ uses it; fix and test the achieved correlation before exposing it.
         norm_u = stats.norm().ppf(rdpoints)
         L = linalg.cholesky(corr, lower=True)
 
