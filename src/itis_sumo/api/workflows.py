@@ -383,6 +383,7 @@ def generate_lhs_samples(
     *,
     preprocessing: PreprocessingSpec | None = None,
     seed: int = DEFAULT_SEED,
+    criterion: str | None = None,
 ) -> pd.DataFrame:
     """Draw a Latin-hypercube design over the given variable domains.
 
@@ -390,21 +391,37 @@ def generate_lhs_samples(
     the unit design maps through the same ``scale_distribution`` every value
     producer uses (V45ls); linear domains are unchanged.
 
+    ``criterion="maximin"`` draws five random LHSs under ``seed`` and keeps the
+    one whose samples have the largest smallest pairwise distance. That is a
+    selection among random draws, not an optimised space-filling design; the
+    distances are measured on the unit design, before the linear/log mapping.
+    Below two samples no pair exists to compare, so the criterion reduces to
+    the plain draw.
+
     Args:
         domains: Variable name -> allowed range to draw from.
         n_samples: Number of sample rows to generate.
         preprocessing: Per-column scale overrides (default: all linear).
         seed: Controls the draw.
+        criterion: ``None`` (default) draws a plain randomised LHS; the only
+            other accepted value is ``"maximin"``.
 
     Raises:
-        SumoInputError: No domains given, or a log-scale domain is not strictly
-            positive.
+        SumoInputError: No domains given, a log-scale domain is not strictly
+            positive, or ``criterion`` is neither ``None`` nor ``"maximin"``.
     """
     if not domains:
         raise SumoInputError("At least one variable domain is required.")
+    if criterion is not None and criterion != "maximin":
+        raise SumoInputError(
+            f'Unknown criterion {criterion!r}: supported values are None (plain LHS) and "maximin".'
+        )
     names = list(domains)
     _reject_unused_overrides(preprocessing, names)
-    design = _lhs(len(names), n_samples, seed=seed)
+    # Maximin compares pairwise distances, so with a single sample -- no pair
+    # exists -- there is nothing to select on and the plain draw stands.
+    method = "maximin" if criterion == "maximin" and n_samples >= 2 else None
+    design = _lhs(len(names), n_samples, method=method, seed=seed)
     columns = {}
     for i, name in enumerate(names):
         dom = domains[name]

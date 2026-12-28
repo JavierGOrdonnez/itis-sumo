@@ -748,6 +748,107 @@ class TestScaleAwareSamplers:
         assert logw.coefficients["height"] == pytest.approx(linear.coefficients["height"])
 
 
+_CRITERION_DOMAINS = {
+    "a": DomainSpec(minimum=0.0, maximum=1.0),
+    "b": DomainSpec(minimum=-5.0, maximum=5.0),
+    "c": DomainSpec(minimum=2.0, maximum=4.0),
+    "d": DomainSpec(minimum=0.0, maximum=10.0),
+    "e": DomainSpec(minimum=100.0, maximum=200.0),
+}
+
+
+def _unit_design(frame: pd.DataFrame, domains: dict) -> np.ndarray:
+    """Rows of the unit design behind a frame drawn on linear domains: the
+    identity linear mapping inverted, so distances are comparable across seeds."""
+    return np.column_stack(
+        [
+            (np.asarray(frame[name], dtype=float) - dom.minimum) / (dom.maximum - dom.minimum)
+            for name, dom in domains.items()
+        ]
+    )
+
+
+class TestLHSCriterion:
+    """`generate_lhs_samples(criterion=...)` (MMVV-83): plain stays the
+    default; "maximin" selects the best of 5 random draws, distances on the
+    unit design."""
+
+    def test_default_criterion_still_draws_plain_lhs(self):
+        """Adding the keyword must not disturb the default path: same seed,
+        same samples as the pre-criterion call."""
+        from itis_sumo.data.funs_data_processing import scale_distribution
+        from itis_sumo.sampling.lhs import lhs
+
+        n = 40
+        got = generate_lhs_samples(_CRITERION_DOMAINS, n, seed=13)
+        design = lhs(len(_CRITERION_DOMAINS), n, seed=13)
+        expected = pd.DataFrame(
+            {
+                name: scale_distribution(dom.minimum, dom.maximum, scale="linear").ppf(design[:, i])
+                for i, (name, dom) in enumerate(_CRITERION_DOMAINS.items())
+            }
+        )
+        pd.testing.assert_frame_equal(got, expected)
+
+    def test_maximin_criterion_stratifies_and_repeats(self):
+        n = 30
+        first = generate_lhs_samples(_CRITERION_DOMAINS, n, seed=3, criterion="maximin")
+        second = generate_lhs_samples(_CRITERION_DOMAINS, n, seed=3, criterion="maximin")
+        pd.testing.assert_frame_equal(first, second)
+        for name, dom in _CRITERION_DOMAINS.items():
+            values = np.asarray(first[name], dtype=float)
+            assert values.min() >= dom.minimum and values.max() <= dom.maximum
+            bins = np.floor((values - dom.minimum) / (dom.maximum - dom.minimum) * n)
+            assert sorted(bins.astype(int).tolist()) == list(range(n))
+
+    def test_maximin_smallest_distance_never_below_plain_draw(self):
+        """The first maximin candidate is the same seed's plain draw, so the
+        selected design's smallest pairwise distance on the unit design can
+        only be at or above it."""
+        from scipy.spatial.distance import pdist
+
+        n = 30
+        for seed in range(15):
+            plain = _unit_design(
+                generate_lhs_samples(_CRITERION_DOMAINS, n, seed=seed), _CRITERION_DOMAINS
+            )
+            maximin = _unit_design(
+                generate_lhs_samples(_CRITERION_DOMAINS, n, seed=seed, criterion="maximin"),
+                _CRITERION_DOMAINS,
+            )
+            assert np.min(pdist(maximin)) >= np.min(pdist(plain)) - 1e-12
+
+    def test_maximin_criterion_honours_log_scale(self):
+        n = 200
+        logw = generate_lhs_samples(
+            _SAMPLER_DOMAINS, n, preprocessing=_LOG_WIDTH, seed=11, criterion="maximin"
+        )
+        widths = np.asarray(logw["width"], dtype=float)
+        assert widths.min() >= 1.0 and widths.max() <= 100.0
+        # Same log-uniform signature the plain draw shows: geometric mean at
+        # the log-midpoint of [1, 100].
+        assert float(np.exp(np.log(widths).mean())) == pytest.approx(10.0, rel=0.15)
+
+    @pytest.mark.parametrize(
+        "criterion", ["minimax", "m", "center", "centermaximin", "correlation", "lhsmu"]
+    )
+    def test_unknown_criterion_raises(self, criterion):
+        """Only None and "maximin" are public; the internal variant names
+        (and minimax, a different criterion) are rejected."""
+        with pytest.raises(SumoInputError, match="criterion"):
+            generate_lhs_samples(_CRITERION_DOMAINS, 8, seed=1, criterion=criterion)
+
+    def test_single_sample_maximin_falls_back_to_plain_draw(self):
+        """With one sample there is no pair to compare, so maximin is the
+        plain draw: same seed, same row."""
+        one = generate_lhs_samples(_CRITERION_DOMAINS, 1, seed=9)
+        maximin = generate_lhs_samples(_CRITERION_DOMAINS, 1, seed=9, criterion="maximin")
+        assert one.shape == (1, len(_CRITERION_DOMAINS))
+        pd.testing.assert_frame_equal(one, maximin)
+        for name, dom in _CRITERION_DOMAINS.items():
+            assert dom.minimum <= float(maximin[name].iloc[0]) <= dom.maximum
+
+
 class TestEvaluateCorrelations:
     """`evaluate_correlations` owns the MC-through-surrogate correlation
     workflow (#470) so no consumer re-implements the sampling chain (V45ls)."""
